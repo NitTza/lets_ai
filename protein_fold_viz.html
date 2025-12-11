@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Interactive Protein Folding Toy</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --panel: #161b22;
+      --accent: #58a6ff;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      display: flex;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    #panel {
+      padding: 20px;
+      background: var(--panel);
+      border-right: 1px solid #30363d;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+      width: 320px;
+    }
+    #scene {
+      flex: 1;
+      min-height: 100vh;
+      position: relative;
+      overflow: hidden;
+    }
+    h1 { margin: 0 0 4px; font-size: 20px; }
+    h2 { margin: 14px 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .controls {
+      display: grid;
+      gap: 10px;
+    }
+    button, input[type="range"] {
+      width: 100%;
+      cursor: pointer;
+    }
+    button {
+      padding: 10px 12px;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      background: #21262d;
+      color: var(--text);
+      font-weight: 600;
+      transition: background .15s ease, transform .05s ease;
+    }
+    button:hover { background: #2b3138; }
+    button:active { transform: scale(0.995); }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      align-items: center;
+    }
+    .label { font-size: 13px; color: var(--muted); }
+    #metrics {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .metric {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #1f242c;
+      border: 1px solid #30363d;
+    }
+    .metric small { color: var(--muted); display: block; }
+    .metric strong { font-size: 18px; display: block; margin-top: 4px; }
+    #notes {
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted);
+      padding: 10px 12px;
+      background: #11151c;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    @media (max-width: 720px) {
+      body { flex-direction: column; }
+      #panel { width: 100%; max-height: 46vh; }
+      #scene { min-height: 54vh; }
+    }
+  </style>
+</head>
+<body>
+  <aside id="panel">
+    <div>
+      <h1>Protein Folding (Toy)</h1>
+      <div class="label">A bead-spring model that relaxes into a helix-like native state. Drag to rotate, scroll to zoom.</div>
+    </div>
+
+    <div class="controls">
+      <div class="row">
+        <button id="playPause">Pause</button>
+        <button id="reset">Reset</button>
+      </div>
+      <div class="row">
+        <span class="label">Speed</span>
+        <span id="speedValue" class="label">1.0x</span>
+      </div>
+      <input id="speed" type="range" min="0.1" max="3" value="1" step="0.1" />
+
+      <div class="row">
+        <span class="label">Friction</span>
+        <span id="fricValue" class="label">0.04</span>
+      </div>
+      <input id="friction" type="range" min="0.0" max="0.15" value="0.04" step="0.005" />
+
+      <div class="row">
+        <span class="label">Native stiffness</span>
+        <span id="nativeValue" class="label">0.9</span>
+      </div>
+      <input id="native" type="range" min="0.1" max="2" value="0.9" step="0.05" />
+
+      <label class="row">
+        <span class="label">Show native ghost</span>
+        <input id="ghost" type="checkbox" checked />
+      </label>
+    </div>
+
+    <div id="metrics">
+      <div class="metric">
+        <small>RMSD to native</small>
+        <strong id="rmsd">0.00 Å</strong>
+      </div>
+      <div class="metric">
+        <small>Energy (a.u.)</small>
+        <strong id="energy">0.00</strong>
+      </div>
+    </div>
+
+    <div id="notes">
+      <strong>What you're seeing</strong><br />
+      This is not full molecular dynamics. It is a minimalist bead-spring model with:
+      <ul>
+        <li>Neighbor springs to keep the chain connected.</li>
+        <li>Weak angle/dihedral biases for smoothness.</li>
+        <li>Native-contact springs that pull toward a helix-like target.</li>
+        <li>Damping (friction) to let the chain settle.</li>
+      </ul>
+      Adjust the sliders, pause, and press reset to watch different folding attempts.
+    </div>
+  </aside>
+
+  <main id="scene"></main>
+
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.160.0/examples/js/controls/OrbitControls.js"></script>
+  <script>
+    // Basic vector helpers
+    const add = (a, b) => a.add(b);
+    const sub = (a, b) => a.sub(b);
+    const scale = (a, s) => a.multiplyScalar(s);
+
+    // Configuration
+    const beadCount = 32;
+    const bondLength = 1.1; // Angstroms (arbitrary units)
+    const dtBase = 0.016;   // seconds per frame base
+
+    const params = {
+      speed: 1.0,
+      friction: 0.04,
+      nativeK: 0.9,
+      neighborK: 8.0,
+      angleK: 0.8,
+      dihedralK: 0.2,
+      ghost: true,
+    };
+
+    // Generate a simple helix-like native state
+    const native = [];
+    const radius = 2.2;
+    const pitch = 1.5;
+    const turn = Math.PI * 2 / 3.6;
+    for (let i = 0; i < beadCount; i++) {
+      const theta = i * turn;
+      native.push(new THREE.Vector3(
+        radius * Math.cos(theta),
+        (i - beadCount / 2) * (pitch / (2 * Math.PI)) * turn,
+        radius * Math.sin(theta)
+      ));
+    }
+
+    // State
+    let positions = [];
+    let velocities = [];
+    let running = true;
+
+    // Three.js setup
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#0d1117");
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 500);
+    camera.position.set(16, 10, 20);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+    const sceneContainer = document.getElementById("scene");
+    sceneContainer.appendChild(renderer.domElement);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0, 0);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+    scene.add(ambient);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+    dir.position.set(10, 10, 10);
+    scene.add(dir);
+
+    const beadGeo = new THREE.SphereGeometry(0.35, 24, 24);
+    const beadMat = new THREE.MeshStandardMaterial({ color: "#58a6ff", metalness: 0.05, roughness: 0.3 });
+    const ghostMat = new THREE.MeshStandardMaterial({ color: "#94d3a2", metalness: 0, roughness: 0.5, transparent: true, opacity: 0.25 });
+
+    const beads = [];
+    const ghostBeads = [];
+    for (let i = 0; i < beadCount; i++) {
+      const m = new THREE.Mesh(beadGeo, beadMat.clone());
+      m.castShadow = true;
+      beads.push(m);
+      scene.add(m);
+
+      const g = new THREE.Mesh(beadGeo, ghostMat.clone());
+      g.visible = params.ghost;
+      ghostBeads.push(g);
+      scene.add(g);
+    }
+
+    const bondsGeo = new THREE.BufferGeometry();
+    const bondsMat = new THREE.LineBasicMaterial({ color: "#8b949e", linewidth: 2 });
+    const bondPositions = new Float32Array((beadCount - 1) * 2 * 3);
+    bondsGeo.setAttribute("position", new THREE.BufferAttribute(bondPositions, 3));
+    const bonds = new THREE.LineSegments(bondsGeo, bondsMat);
+    scene.add(bonds);
+
+    function randomizeChain() {
+      positions = [];
+      velocities = [];
+      let pos = new THREE.Vector3(0, 0, 0);
+      let dirVec = new THREE.Vector3(1, 0, 0);
+      for (let i = 0; i < beadCount; i++) {
+        const jitter = new THREE.Vector3(
+          (Math.random() - 0.5) * 0.8,
+          (Math.random() - 0.5) * 0.8,
+          (Math.random() - 0.5) * 0.8
+        );
+        const p = pos.clone().add(jitter);
+        positions.push(p);
+        velocities.push(new THREE.Vector3());
+        dirVec.applyAxisAngle(new THREE.Vector3(0, 1, 0), (Math.random() - 0.5) * 0.4);
+        pos = pos.clone().add(dirVec.clone().setLength(bondLength));
+      }
+    }
+
+    function applySpring(i, j, rest, k) {
+      const p1 = positions[i];
+      const p2 = positions[j];
+      const delta = p2.clone().sub(p1);
+      const dist = delta.length() || 1e-6;
+      const diff = dist - rest;
+      const force = delta.multiplyScalar(k * diff / dist);
+      velocities[i].add(force);
+      velocities[j].sub(force);
+      return 0.5 * k * diff * diff;
+    }
+
+    function applyAngle(i0, i1, i2, k) {
+      const v1 = positions[i0].clone().sub(positions[i1]);
+      const v2 = positions[i2].clone().sub(positions[i1]);
+      const ang = v1.angleTo(v2);
+      const target = Math.PI - 0.35; // prefer gentle curves
+      const diff = ang - target;
+      const axis = v1.clone().cross(v2).normalize();
+      if (axis.lengthSq() < 1e-6) return 0;
+      const torque = axis.multiplyScalar(diff * k);
+      velocities[i0].add(torque.clone().cross(v1).multiplyScalar(0.01));
+      velocities[i2].sub(torque.clone().cross(v2).multiplyScalar(0.01));
+      return 0.5 * k * diff * diff;
+    }
+
+    function applyDihedral(i0, i1, i2, i3, k) {
+      const p0 = positions[i0], p1 = positions[i1], p2 = positions[i2], p3 = positions[i3];
+      const b0 = p0.clone().sub(p1);
+      const b1 = p2.clone().sub(p1);
+      const b2 = p3.clone().sub(p2);
+      const n1 = b0.clone().cross(b1).normalize();
+      const n2 = b1.clone().cross(b2).normalize();
+      const angle = Math.atan2(b1.clone().normalize().dot(n1.clone().cross(n2)), n1.dot(n2));
+      const target = 1.8; // bias toward helix-like dihedrals
+      const diff = angle - target;
+      const mag = diff * k * 0.05;
+      velocities[i0].add(n1.clone().multiplyScalar(-mag));
+      velocities[i3].add(n2.clone().multiplyScalar(mag));
+      return 0.5 * k * diff * diff;
+    }
+
+    function step(dt) {
+      let energy = 0;
+      for (let i = 0; i < beadCount; i++) {
+        velocities[i].multiplyScalar(1 - params.friction);
+      }
+
+      // Neighbor springs
+      for (let i = 0; i < beadCount - 1; i++) {
+        energy += applySpring(i, i + 1, bondLength, params.neighborK);
+      }
+
+      // Angles and dihedrals
+      for (let i = 0; i < beadCount - 2; i++) {
+        energy += applyAngle(i, i + 1, i + 2, params.angleK);
+      }
+      for (let i = 0; i < beadCount - 3; i++) {
+        energy += applyDihedral(i, i + 1, i + 2, i + 3, params.dihedralK);
+      }
+
+      // Native contacts: pull every 3rd neighbor toward helix spacing
+      for (let i = 0; i < beadCount - 3; i++) {
+        const j = i + 3;
+        const rest = native[i].distanceTo(native[j]);
+        energy += applySpring(i, j, rest, params.nativeK);
+      }
+
+      // Integrate
+      for (let i = 0; i < beadCount; i++) {
+        positions[i].add(velocities[i].clone().multiplyScalar(dt));
+      }
+
+      updateGraphics();
+      updateMetrics(energy);
+    }
+
+    function updateGraphics() {
+      for (let i = 0; i < beadCount; i++) {
+        beads[i].position.copy(positions[i]);
+        ghostBeads[i].position.copy(native[i]);
+        ghostBeads[i].visible = params.ghost;
+      }
+      const arr = bonds.geometry.attributes.position.array;
+      let idx = 0;
+      for (let i = 0; i < beadCount - 1; i++) {
+        const p1 = positions[i], p2 = positions[i + 1];
+        arr[idx++] = p1.x; arr[idx++] = p1.y; arr[idx++] = p1.z;
+        arr[idx++] = p2.x; arr[idx++] = p2.y; arr[idx++] = p2.z;
+      }
+      bonds.geometry.attributes.position.needsUpdate = true;
+    }
+
+    function rmsdToNative() {
+      let sum = 0;
+      for (let i = 0; i < beadCount; i++) {
+        sum += positions[i].distanceToSquared(native[i]);
+      }
+      return Math.sqrt(sum / beadCount);
+    }
+
+    // UI wiring
+    const playPause = document.getElementById("playPause");
+    const resetBtn = document.getElementById("reset");
+    const speed = document.getElementById("speed");
+    const friction = document.getElementById("friction");
+    const nativeK = document.getElementById("native");
+    const ghost = document.getElementById("ghost");
+
+    speed.addEventListener("input", () => {
+      params.speed = parseFloat(speed.value);
+      document.getElementById("speedValue").textContent = params.speed.toFixed(1) + "x";
+    });
+    friction.addEventListener("input", () => {
+      params.friction = parseFloat(friction.value);
+      document.getElementById("fricValue").textContent = params.friction.toFixed(3);
+    });
+    nativeK.addEventListener("input", () => {
+      params.nativeK = parseFloat(nativeK.value);
+      document.getElementById("nativeValue").textContent = params.nativeK.toFixed(2);
+    });
+    ghost.addEventListener("change", () => {
+      params.ghost = ghost.checked;
+    });
+
+    playPause.addEventListener("click", () => {
+      running = !running;
+      playPause.textContent = running ? "Pause" : "Play";
+    });
+    resetBtn.addEventListener("click", () => {
+      randomizeChain();
+    });
+
+    function updateMetrics(energy) {
+      document.getElementById("energy").textContent = energy.toFixed(2);
+      document.getElementById("rmsd").textContent = rmsdToNative().toFixed(2) + " Å";
+    }
+
+    function resizeRenderer() {
+      const w = sceneContainer.clientWidth || window.innerWidth;
+      const h = sceneContainer.clientHeight || window.innerHeight;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener("resize", resizeRenderer);
+
+    randomizeChain();
+    resizeRenderer();
+    updateGraphics();
+
+    // Animation loop
+    let last = performance.now();
+    function animate(t) {
+      requestAnimationFrame(animate);
+      const dt = ((t - last) / 1000) * params.speed;
+      last = t;
+      if (running) step(Math.min(dt, 0.05));
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate(last);
+  </script>
+</body>
+</html>
+

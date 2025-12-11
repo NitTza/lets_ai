@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solar Eclipse Demo</title>
+  <style>
+    :root {
+      --sky-start: #0b1d3a;
+      --sky-end: #0a0716;
+      --sun: #ffce54;
+      --moon: #0f172a;
+      --stars: rgba(255, 255, 255, 0.8);
+      --corona: rgba(255, 255, 255, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 50% 30%, #1a2750 0%, #0a0d1a 60%, #05060c 100%);
+      color: #e4e7ec;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    canvas {
+      width: min(90vw, 900px);
+      height: min(90vw, 900px);
+      aspect-ratio: 1;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow:
+        0 20px 60px rgba(0, 0, 0, 0.65),
+        inset 0 0 30px rgba(255, 255, 255, 0.04);
+      background: linear-gradient(180deg, var(--sky-start), var(--sky-end));
+    }
+    .hud {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 10px 16px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 12px;
+      backdrop-filter: blur(8px);
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      font-size: 14px;
+    }
+    button {
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      background: rgba(255, 255, 255, 0.08);
+      color: #e4e7ec;
+      cursor: pointer;
+      transition: transform 160ms ease, background 160ms ease;
+    }
+    button:hover { transform: translateY(-1px); background: rgba(255, 255, 255, 0.12); }
+    button:active { transform: translateY(0); }
+    .label { opacity: 0.75; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <span class="label">הדמיית ליקוי חמה</span>
+    <button id="playToggle">השהה</button>
+    <button id="reset">איפוס</button>
+  </div>
+  <canvas id="eclipse"></canvas>
+  <script>
+    const canvas = document.getElementById("eclipse");
+    const ctx = canvas.getContext("2d");
+    const toggleBtn = document.getElementById("playToggle");
+    const resetBtn = document.getElementById("reset");
+
+    const state = {
+      playing: true,
+      t: 0,
+      speed: 0.25, // orbit speed multiplier
+    };
+
+    function resize() {
+      const size = Math.min(window.innerWidth * 0.9, 900);
+      canvas.width = size;
+      canvas.height = size;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function drawGradientSky() {
+      const g = ctx.createRadialGradient(
+        canvas.width * 0.5,
+        canvas.height * 0.3,
+        canvas.width * 0.05,
+        canvas.width * 0.5,
+        canvas.height * 0.5,
+        canvas.width * 0.6
+      );
+      g.addColorStop(0, "#1c2954");
+      g.addColorStop(0.5, "#0d1632");
+      g.addColorStop(1, "#05060c");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function drawStars() {
+      ctx.save();
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      for (let i = 0; i < 70; i++) {
+        const x = Math.random() * canvas.width;
+        const y = Math.random() * canvas.height * 0.6;
+        const r = Math.random() * 1.4;
+        ctx.globalAlpha = Math.random() * 0.8 + 0.2;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawSun(progress) {
+      const x = canvas.width * 0.5;
+      const y = canvas.height * 0.55;
+      const r = canvas.width * 0.18;
+
+      // Corona
+      const corona = ctx.createRadialGradient(x, y, r * 0.8, x, y, r * 2.1);
+      corona.addColorStop(0, "rgba(255, 220, 160, 0.25)");
+      corona.addColorStop(1, "rgba(255, 220, 160, 0)");
+      ctx.fillStyle = corona;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sun body
+      const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
+      g.addColorStop(0, "#ffe9a3");
+      g.addColorStop(1, "#ffb347");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Highlight ring during totality
+      const edgeGlow = Math.max(0, 1 - Math.abs(progress - 0.5) * 3);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.7 * edgeGlow})`;
+      ctx.lineWidth = r * 0.08;
+      ctx.beginPath();
+      ctx.arc(x, y, r * (1 + 0.015 * edgeGlow), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    function drawMoon(progress) {
+      const pathWidth = canvas.width * 0.7;
+      const startX = canvas.width * 0.15;
+      const endX = startX + pathWidth;
+      const x = startX + pathWidth * progress;
+      const y = canvas.height * 0.45;
+      const r = canvas.width * 0.19;
+
+      ctx.shadowBlur = 20;
+      ctx.shadowColor = "rgba(0,0,0,0.6)";
+      ctx.fillStyle = "#0a1022";
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Soft outline
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    function drawInfo(progress) {
+      ctx.save();
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.font = `${canvas.width * 0.025}px "Segoe UI", sans-serif`;
+      ctx.textAlign = "center";
+      ctx.fillText("ליקוי חמה מדומה", canvas.width * 0.5, canvas.height * 0.08);
+
+      ctx.font = `${canvas.width * 0.018}px "Segoe UI", sans-serif`;
+      const phase =
+        progress < 0.45 ? "חלקי" :
+        progress < 0.55 ? "מלא" : "יציאה";
+      ctx.fillText(`שלב: ${phase} • התקדמות: ${(progress * 100).toFixed(0)}%`, canvas.width * 0.5, canvas.height * 0.11);
+      ctx.restore();
+    }
+
+    function frame(deltaMs) {
+      if (state.playing) {
+        state.t += deltaMs * 0.001 * state.speed;
+      }
+      const progress = (Math.sin(state.t) * 0.5 + 0.5); // 0..1 oscillation
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawGradientSky();
+      drawStars();
+      drawSun(progress);
+      drawMoon(progress);
+      drawInfo(progress);
+      requestAnimationFrame((next) => frame(next - (performance.now() - deltaMs)));
+    }
+
+    // Kick off loop with proper delta
+    requestAnimationFrame((ts) => frame(ts));
+
+    toggleBtn.addEventListener("click", () => {
+      state.playing = !state.playing;
+      toggleBtn.textContent = state.playing ? "השהה" : "נגן";
+    });
+    resetBtn.addEventListener("click", () => {
+      state.t = 0;
+      state.playing = true;
+      toggleBtn.textContent = "השהה";
+    });
+  </script>
+</body>
+</html>
+
